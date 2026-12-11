@@ -99,6 +99,18 @@ class LeetCodeTest extends TestCase
         $this->getJson('/api/v1/leetcode')->assertStatus(502);
     }
 
+    public function test_an_incomplete_upstream_user_yields_502_and_can_recover(): void
+    {
+        Http::fake([
+            'leetcode.com/graphql' => Http::sequence()
+                ->push(['data' => ['matchedUser' => ['profile' => []]]])
+                ->push($this->upstreamPayload()),
+        ]);
+
+        $this->getJson('/api/v1/leetcode')->assertStatus(502);
+        $this->getJson('/api/v1/leetcode')->assertOk()->assertJsonPath('data.username', 'testuser');
+    }
+
     public function test_a_connection_failure_yields_502_not_500(): void
     {
         Http::fake(fn () => throw new ConnectionException('Connection timed out'));

@@ -60,15 +60,22 @@ class LeetCodeController extends Controller
 
             $user = $response->json('data.matchedUser');
 
-            if (! $response->successful() || $user === null) {
+            $handle = is_array($user) ? ($user['username'] ?? null) : null;
+            if (! $response->successful() || ! is_string($handle) || $handle === '') {
+                return null;
+            }
+
+            $solved = $user['submitStatsGlobal']['acSubmissionNum'] ?? [];
+            $total = $response->json('data.allQuestionsCount') ?? [];
+            if (! is_array($solved) || ! is_array($total)) {
                 return null;
             }
 
             return [
-                'username' => $user['username'],
+                'username' => $handle,
                 'ranking' => $user['profile']['ranking'] ?? null,
-                'solved' => $this->pluckCounts($user['submitStatsGlobal']['acSubmissionNum'] ?? []),
-                'total' => $this->pluckCounts($response->json('data.allQuestionsCount') ?? []),
+                'solved' => $this->pluckCounts($solved),
+                'total' => $this->pluckCounts($total),
             ];
         });
 
@@ -92,7 +99,11 @@ class LeetCodeController extends Controller
         $out = ['all' => 0, 'easy' => 0, 'medium' => 0, 'hard' => 0];
 
         foreach ($rows as $row) {
-            $key = strtolower($row['difficulty'] ?? '');
+            if (! is_array($row) || ! is_string($row['difficulty'] ?? null) || ! is_numeric($row['count'] ?? null)) {
+                continue;
+            }
+
+            $key = strtolower($row['difficulty']);
             if (array_key_exists($key, $out)) {
                 $out[$key] = (int) $row['count'];
             }

@@ -8,6 +8,7 @@ use App\Models\ServerHitDaily;
 use App\Models\User;
 use App\Services\AccessLogParser;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -118,6 +119,7 @@ class AccessLogParserTest extends TestCase
 
     public function test_the_crawler_endpoint_reports_the_parsed_totals(): void
     {
+        $this->travelTo(Carbon::parse('2026-08-21 12:00:00', 'Asia/Tashkent'));
         $this->parse();
 
         Sanctum::actingAs(User::factory()->create());
