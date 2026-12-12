@@ -10,6 +10,13 @@ if (file_exists($maintenance = __DIR__.'/../storage/framework/maintenance.php'))
     require $maintenance;
 }
 
+// Only the dedicated portfolio namespace uses the compiled-site bridge.
+// Existing Laravel routes, middleware and all other requests remain unchanged.
+if (str_starts_with($_SERVER['REQUEST_URI'] ?? '', '/api/v1/portfolio/')) {
+    require __DIR__.'/../portfolio/bridge.php';
+    exit;
+}
+
 // Register the Composer autoloader...
 require __DIR__.'/../vendor/autoload.php';
 

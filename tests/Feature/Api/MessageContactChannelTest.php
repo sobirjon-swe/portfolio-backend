@@ -120,11 +120,21 @@ class MessageContactChannelTest extends TestCase
         $this->assertDatabaseCount('messages', 0);
     }
 
-    public function test_email_is_still_required(): void
+    public function test_an_inquiry_without_either_reply_channel_is_rejected(): void
     {
-        $this->postJson('/api/v1/messages', $this->payload(['telegram' => 'anvar_dev', 'email' => '']))
+        $this->postJson('/api/v1/messages', $this->payload(['email' => '']))
             ->assertUnprocessable()
-            ->assertJsonValidationErrorFor('email');
+            ->assertJsonValidationErrors(['email', 'telegram']);
+    }
+
+    public function test_telegram_is_accepted_without_an_email_field(): void
+    {
+        $this->postJson('/api/v1/messages', [
+            'name' => 'Test',
+            'telegram' => '@test_user',
+            'body' => 'CRM',
+        ])->assertCreated();
+        $this->assertDatabaseHas('messages', ['email' => '', 'telegram' => '@test_user']);
     }
 
     public function test_the_admin_list_shows_both_channels(): void

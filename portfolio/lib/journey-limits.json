@@ -1,0 +1,10 @@
+{
+  "planner": {
+    "start":[90,64,64,64],"specifics":[90,64,64,64],"data":[90,64,64,64],"goal":[90,64,64,64],
+    "keys":32,"stages":30,"prompt":170,"tips":170,"ready":84,"header":72,"title":35,"step":16,
+    "next":85,"skip":46,"edit":150,"send":58,"reset":30,"back":26
+  },
+  "cycle": {
+    "steps":[20,90,460,245],"subject":96,"eyebrow":44,"lead":58,"accent":58
+  }
+}

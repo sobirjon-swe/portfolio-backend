@@ -20,6 +20,9 @@
 /public/storage
 /storage/*.key
 /storage/pail
+/storage/portfolio/
+/portfolio/cv/
+/portfolio/lib/defaults.json
 /vendor
 _ide_helper.php
 Homestead.json

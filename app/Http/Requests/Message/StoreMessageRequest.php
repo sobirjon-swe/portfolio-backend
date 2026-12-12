@@ -60,10 +60,11 @@ class StoreMessageRequest extends FormRequest
     {
         return [
             'name' => ['required', 'string', 'max:255'],
-            'email' => ['required', 'email', 'max:255'],
+            'email' => ['required_without:telegram', 'nullable', 'email', 'max:255'],
 
-            // Email is required; additional reply channels are optional.
+            // At least one validated reply channel is required.
             'telegram' => [
+                'required_without:email',
                 'nullable',
                 'string',
                 // Telegram's own rule: 5-32 characters, letters, digits and

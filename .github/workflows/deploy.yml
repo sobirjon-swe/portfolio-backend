@@ -26,8 +26,11 @@ jobs:
             set -euo pipefail
             cd /var/www/portfolio-backend
 
-            git fetch --depth 1 origin main
-            git reset --hard origin/main
+            git diff --quiet && git diff --cached --quiet || { echo 'Pending tracked edits on server'; exit 1; }
+            git fetch origin main
+            test "$(git rev-parse FETCH_HEAD)" = "${{ github.sha }}"
+            git merge --ff-only FETCH_HEAD
+            php -l portfolio/bridge.php
 
             composer install --no-dev --optimize-autoloader --no-interaction --prefer-dist
 

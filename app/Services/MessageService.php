@@ -41,6 +41,9 @@ class MessageService
      */
     public function create(array $data): Message
     {
+        // Telegram-only inquiries have no email. Keep the existing non-null
+        // string column and leave that channel out of the notification.
+        $data['email'] ??= '';
         $message = $this->repository->create($data);
 
         // After the save, never before: the visitor's submission must succeed
