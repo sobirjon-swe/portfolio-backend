@@ -1,0 +1,37 @@
+name: Portfolio SSH probe
+
+on:
+  push:
+    branches: [codex/portfolio-ssh-probe]
+
+permissions: {}
+
+jobs:
+  verify-staging-ssh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify the VPS host and restricted SSH command
+        shell: bash
+        env:
+          PORTFOLIO_CI_SSH_KEY: ${{ secrets.PORTFOLIO_CI_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          : "${PORTFOLIO_CI_SSH_KEY:?Set the PORTFOLIO_CI_SSH_KEY repository secret}"
+          umask 077
+          probe_dir="$(mktemp -d)"
+          trap 'rm -f -- "$probe_dir/identity" "$probe_dir/known_hosts"; rmdir -- "$probe_dir"' EXIT
+          printf '%s\n' "$PORTFOLIO_CI_SSH_KEY" | tr -d '\r' > "$probe_dir/identity"
+          unset PORTFOLIO_CI_SSH_KEY
+          ssh-keyscan -p 22 -T 10 -t ed25519 45.80.148.97 > "$probe_dir/known_hosts" 2>/dev/null
+          fingerprint="$(ssh-keygen -lf "$probe_dir/known_hosts" | awk '{print $2}')"
+          test "$fingerprint" = "SHA256:lPvATvXQc35g0CYLyk7zRUwLOivoruD6k4NmmugYNfw" || {
+            echo "::error::The VPS host fingerprint did not match the verified host key."
+            exit 1
+          }
+          reply="$(ssh -T -p 22 -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o ConnectTimeout=10 \
+            -o "UserKnownHostsFile=$probe_dir/known_hosts" -i "$probe_dir/identity" \
+            portfolio-ci@45.80.148.97 ci-probe)"
+          test "$reply" = portfolio-ci-ok
+          printf '%s\n' "$reply"
