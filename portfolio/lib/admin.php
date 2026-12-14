@@ -93,6 +93,7 @@ function adminSessionData(array $config): never
     reply(200, [
         'ok' => true, 'auth' => $current !== null, 'setup' => false,
         'mode' => $config['mode'], 'email' => $current['email'] ?? '', 'csrf' => $_SESSION['csrf'],
+        'recoveryAvailable' => adminRecoveryMailer() !== null,
     ]);
 }
 
@@ -172,7 +173,7 @@ function adminDispatch(): never
 {
     $action = adminField($_GET['action'] ?? '');
     $read = ['session', 'dashboard', 'content', 'cv', 'preview'];
-    $write = ['login', 'logout', 'status', 'save', 'upload', 'resetcv', 'image', 'account'];
+    $write = ['login', 'logout', 'status', 'save', 'upload', 'resetcv', 'image', 'account', 'forgot-password', 'reset-password'];
     if (!in_array($action, [...$read, ...$write], true)) {
         reject(404, 'not_found');
     }
@@ -192,6 +193,7 @@ function adminDispatch(): never
     }
     $mode = 'laravel';
     $config = ['mode' => $mode] + adminRemoteConfig();
+    require_once __DIR__ . '/admin-recovery.php';
     adminStartSession($secure, $mode);
     if ($post && !hash_equals($_SESSION['csrf'], $_SERVER['HTTP_X_CSRF_TOKEN'] ?? '')) {
         reject(403, 'csrf');
@@ -213,6 +215,12 @@ function adminDispatch(): never
             reject(409, 'exists');
         }
         adminAttempt(adminBody(8192), $config);
+    }
+    if ($action === 'forgot-password') {
+        adminRequestReset(adminBody(4096));
+    }
+    if ($action === 'reset-password') {
+        adminResetPassword(adminBody(4096));
     }
     if (!isset($_SESSION['owner'])) {
         reject(401, 'unauthorized');
