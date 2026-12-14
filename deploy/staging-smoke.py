@@ -161,6 +161,9 @@ def main():
     values = args.parse_args()
     if os.geteuid() != 0:
         raise SystemExit("Run the staging smoke test from the VPS root session")
+    # Shell launchers may use umask 077. The isolated www-data worker still
+    # needs to read the router and seed tree. SQLite has its own 0700 directory.
+    os.umask(0o022)
     user = pwd.getpwnam("www-data")
     with tempfile.TemporaryDirectory(prefix="portfolio-smoke-", dir="/var/tmp") as directory:
         root = Path(directory)
