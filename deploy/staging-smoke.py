@@ -79,14 +79,21 @@ def prepare(root, user):
         for path in [Path(folder), *(Path(folder) / name for name in directories)]:
             os.chown(path, user.pw_uid, user.pw_gid)
             path.chmod(0o750)
+    cache = api / "bootstrap/cache"
+    cache.mkdir(exist_ok=True)
+    os.chown(cache, user.pw_uid, user.pw_gid)
+    cache.chmod(0o750)
     (root / "router.php").write_text(ROUTER, encoding="utf-8")
     return api
 
 
 def get(base, path):
     req = urllib.request.Request(base + path, headers={"Accept": "application/json, text/html"})
-    with urllib.request.urlopen(req, timeout=8) as response:
-        return response.read()
+    try:
+        with urllib.request.urlopen(req, timeout=8) as response:
+            return response.read()
+    except urllib.error.HTTPError as error:
+        raise RuntimeError(f"HTTP {error.code} at {path}") from None
 
 
 def verify(base):
