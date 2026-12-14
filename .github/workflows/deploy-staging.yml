@@ -1,0 +1,87 @@
+name: Backend release staging
+
+on:
+  push:
+    branches: [codex/vps-build, codex/vps-stage]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the release commit
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Set up PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_sqlite, mbstring, gd, fileinfo, dom, xml, curl, zip
+          coverage: none
+      - name: Test Laravel and package the backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          composer install --no-interaction --prefer-dist --no-scripts
+          cp .env.example .env
+          php artisan key:generate --force
+          php artisan test
+          composer install --no-dev --prefer-dist --no-interaction --no-scripts --optimize-autoloader
+          mkdir package
+          git archive --prefix=api/ HEAD -- app artisan bootstrap composer.json composer.lock \
+            config database portfolio public resources routes | tar -x -C package
+          cp -R vendor package/api/vendor
+          tar -C package -czf release.tar.gz api
+      - name: Store the tested release archive
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: backend-release
+          path: release.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  stage:
+    if: github.ref_name == 'codex/vps-stage'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Download the tested release archive
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: backend-release
+      - name: Send and verify the release in VPS staging
+        shell: bash
+        env:
+          PORTFOLIO_CI_SSH_KEY: ${{ secrets.PORTFOLIO_CI_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          : "${PORTFOLIO_CI_SSH_KEY:?Missing restricted VPS SSH key}"
+          umask 077
+          credentials="$(mktemp -d)"
+          trap 'rm -f -- "$credentials/key" "$credentials/known_hosts"; rmdir -- "$credentials"' EXIT
+          printf '%s\n' "$PORTFOLIO_CI_SSH_KEY" | tr -d '\r' > "$credentials/key"
+          unset PORTFOLIO_CI_SSH_KEY
+          ssh-keyscan -T 10 -p 22 -t ed25519 45.80.148.97 > "$credentials/known_hosts" 2>/dev/null
+          fingerprint="$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')"
+          test "$fingerprint" = SHA256:lPvATvXQc35g0CYLyk7zRUwLOivoruD6k4NmmugYNfw
+          checksum="$(sha256sum release.tar.gz | cut -d' ' -f1)"
+          reply="$(ssh -T -p 22 -o BatchMode=yes -o ConnectTimeout=10 -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$credentials/known_hosts" \
+            -i "$credentials/key" portfolio-ci@45.80.148.97 \
+            "stage backend $GITHUB_SHA $checksum" < release.tar.gz)"
+          test "$reply" = "staged backend $GITHUB_SHA $checksum" || {
+            echo "::error::The server did not acknowledge the staged release checksum."
+            exit 1
+          }
+          printf '%s\n' "$reply"
