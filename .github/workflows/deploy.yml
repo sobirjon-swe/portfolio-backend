@@ -34,6 +34,7 @@ jobs:
           cp .env.example .env
           php artisan key:generate --force
           php artisan test
+          node tests/Integration/admin-account.mjs
           composer install --no-dev --prefer-dist --no-interaction --no-scripts --optimize-autoloader
           mkdir package
           git archive --prefix=api/ HEAD -- app artisan bootstrap composer.json composer.lock \

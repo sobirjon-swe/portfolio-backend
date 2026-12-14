@@ -3,13 +3,30 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/kernel.php';
 
+function adminOwnerBindingPath(): string
+{
+    $base = function_exists('portfolioData') ? portfolioData() : storage_path('portfolio');
+    return $base . '/admin/owner-binding.json';
+}
+
 function adminRemoteConfig(): array
 {
     portfolioKernel();
     $configured = trim((string) config('portfolio.admin_email'));
     $users = \App\Models\User::query()->select(['id', 'email']);
     if ($configured !== '') {
-        $users->where('email', $configured);
+        $file = adminOwnerBindingPath();
+        $binding = is_file($file) ? json_decode(file_get_contents($file), true, 8, JSON_THROW_ON_ERROR) : null;
+        if (($binding['configuredEmail'] ?? null) === $configured) {
+            $id = $binding['id'] ?? null;
+            if (!is_string($id) || !preg_match('/^[1-9][0-9]*$/D', $id)) {
+                reject(503, 'unavailable');
+            }
+            $users->whereKey($id);
+        } else {
+            // An operator can still choose a different owner in configuration.
+            $users->where('email', $configured);
+        }
     }
     $matches = $users->limit(2)->get();
     if ($matches->count() !== 1) {
