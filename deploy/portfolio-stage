@@ -1,0 +1,108 @@
+#!/usr/bin/python3
+"""Receive and verify a portfolio release without extracting or activating it."""
+
+import hashlib
+import os
+from pathlib import Path, PurePosixPath
+import re
+import sys
+import tarfile
+import tempfile
+
+
+STAGING = Path("/var/lib/portfolio-ci/staging")
+MAX_ARCHIVE = 96 * 1024 * 1024
+MAX_CONTENT = 256 * 1024 * 1024
+MAX_ENTRIES = 30000
+REQUIRED = {
+    "frontend": {
+        "site/index.html",
+        "site/en/for-clients/index.html",
+        "site/ru/for-hr/index.html",
+        "site/admin/index.html",
+        "seed/defaults.json",
+    },
+    "backend": {
+        "api/artisan",
+        "api/bootstrap/app.php",
+        "api/public/index.php",
+        "api/portfolio/bridge.php",
+        "api/vendor/autoload.php",
+    },
+}
+
+
+def receive_archive(destination, source, expected_digest):
+    digest = hashlib.sha256()
+    size = 0
+    while chunk := source.read(1024 * 1024):
+        size += len(chunk)
+        if size > MAX_ARCHIVE:
+            raise ValueError("archive exceeds the size limit")
+        digest.update(chunk)
+        destination.write(chunk)
+    if digest.hexdigest() != expected_digest:
+        raise ValueError("archive checksum mismatch")
+
+
+def inspect_archive(path, kind):
+    roots = {"site", "seed"} if kind == "frontend" else {"api"}
+    names = set()
+    files = set()
+    total = 0
+    with tarfile.open(path, "r|gz") as archive:
+        for count, member in enumerate(archive, 1):
+            name = member.name.removeprefix("./").rstrip("/")
+            parts = PurePosixPath(name).parts
+            valid_path = (
+                parts and parts[0] in roots and ".." not in parts
+                and "\\" not in name and name not in names
+            )
+            if count > MAX_ENTRIES or not valid_path:
+                raise ValueError("invalid archive layout")
+            if not member.isdir() and not member.isfile():
+                raise ValueError("archive may contain only files and directories")
+            if any(part.startswith(".env") for part in parts):
+                raise ValueError("environment files are excluded")
+            names.add(name)
+            if member.isfile() and member.size:
+                files.add(name)
+            total += member.size
+            if total > MAX_CONTENT:
+                raise ValueError("archive exceeds the unpacked size limit")
+    if not REQUIRED[kind].issubset(files):
+        raise ValueError("required release files are missing")
+
+
+def publish_staging(kind, commit, digest):
+    staged = tempfile.NamedTemporaryFile(dir=STAGING, prefix=".incoming-", delete=False)
+    try:
+        with staged:
+            receive_archive(staged, sys.stdin.buffer, digest)
+        inspect_archive(staged.name, kind)
+        os.replace(staged.name, STAGING / f"{kind}-latest.tar.gz")
+    finally:
+        Path(staged.name).unlink(missing_ok=True)
+    print(f"staged {kind} {commit} {digest}")
+
+
+def main():
+    command = os.environ.get("SSH_ORIGINAL_COMMAND", "")
+    if command == "ci-probe":
+        (STAGING / "github-ssh-ok").touch(exist_ok=True)
+        print("portfolio-ci-ok")
+        return 0
+    request = re.fullmatch(r"stage (frontend|backend) ([a-f0-9]{40}) ([a-f0-9]{64})", command)
+    if not request:
+        print("Unsupported staging command", file=sys.stderr)
+        return 64
+    try:
+        publish_staging(*request.groups())
+    except (OSError, ValueError, tarfile.TarError) as error:
+        print(f"Staging rejected: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
