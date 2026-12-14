@@ -136,6 +136,9 @@ function adminVerifySession(array $config): void
 // Use an installation-specific digest instead of retaining a raw network address.
 function adminAttempt(array $body, array $config): never
 {
+    // Serialize credential updates with the issuance of admin tokens.
+    $accountLock = adminLock(dataDir('admin') . '/account');
+    $config = ['mode' => $config['mode']] + adminRemoteConfig();
     $key = hash('sha256', $config['source'] . '|' . ($_SERVER['REMOTE_ADDR'] ?? ''));
     $rateFile = dataDir('admin') . '/limits.json';
     $lock = adminLock($rateFile);
@@ -161,6 +164,7 @@ function adminAttempt(array $body, array $config): never
     unset($rates[$key]);
     saveJson($rateFile, $rates);
     fclose($lock);
+    fclose($accountLock);
     adminSessionData($config);
 }
 
@@ -168,7 +172,7 @@ function adminDispatch(): never
 {
     $action = adminField($_GET['action'] ?? '');
     $read = ['session', 'dashboard', 'content', 'cv', 'preview'];
-    $write = ['login', 'logout', 'status', 'save', 'upload', 'resetcv', 'image'];
+    $write = ['login', 'logout', 'status', 'save', 'upload', 'resetcv', 'image', 'account'];
     if (!in_array($action, [...$read, ...$write], true)) {
         reject(404, 'not_found');
     }
@@ -214,6 +218,9 @@ function adminDispatch(): never
         reject(401, 'unauthorized');
     }
     switch ($action) {
+        case 'account':
+            require_once __DIR__ . '/admin-account.php';
+            adminChangeAccount($config, adminBody(4096));
         case 'dashboard':
             adminDashboard($config, $_GET['days'] ?? '7');
         case 'status':
