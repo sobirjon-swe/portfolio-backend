@@ -5,7 +5,29 @@ use App\Models\User;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Facades\RateLimiter;
+
+function adminNewPassword(array $body): string
+{
+    $password = adminField($body['password'] ?? '');
+    if (strlen($password) > 72 || mb_strlen($password, 'UTF-8') < 12
+        || preg_match('/[\x00-\x1f\x7f]/', $password)) {
+        reject(422, 'account_password');
+    }
+    if (!hash_equals($password, adminField($body['confirmation'] ?? ''))) {
+        reject(422, 'account_confirmation');
+    }
+    return $password;
+}
+
+function adminInvalidateCredentials(User $user): void
+{
+    Password::broker()->deleteToken($user);
+    $user->setRememberToken(null);
+    $user->saveOrFail();
+    $user->tokens()->delete();
+}
 
 function adminChangeAccount(array $owner, array $body): never
 {
@@ -26,15 +48,7 @@ function adminChangeAccount(array $owner, array $body): never
             }
             break;
         case 'password':
-            $password = adminField($body['password'] ?? '');
-            $repeat = adminField($body['confirmation'] ?? '');
-            if (strlen($password) > 72 || mb_strlen($password, 'UTF-8') < 12
-                || preg_match('/[\x00-\x1f\x7f]/', $password)) {
-                reject(422, 'account_password');
-            }
-            if (!hash_equals($password, $repeat)) {
-                reject(422, 'account_confirmation');
-            }
+            $password = adminNewPassword($body);
             break;
         default:
             reject(422, 'invalid');
@@ -84,15 +98,14 @@ function adminChangeAccount(array $owner, array $body): never
                         'id' => (string) $user->getKey(),
                     ]);
                 }
+                Password::broker()->deleteToken($user);
                 $user->email = $email;
                 $user->email_verified_at = null;
             }
             if ($password !== null) {
                 $user->password = Hash::make($password);
             }
-            $user->setRememberToken(null);
-            $user->saveOrFail();
-            $user->tokens()->delete();
+            adminInvalidateCredentials($user);
         });
     } catch (UniqueConstraintViolationException) {
         reject(409, 'account_email_exists');
