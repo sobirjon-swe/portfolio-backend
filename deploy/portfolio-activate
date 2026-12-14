@@ -1,0 +1,213 @@
+#!/usr/bin/python3
+"""Activate a verified main-branch package and roll back a failed health check."""
+
+import ctypes
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.request
+
+from github_release_identity import verify_release_identity
+
+
+LIVE = Path("/var/www/sobirjon-portfolio")
+STAGING = Path("/var/lib/portfolio-ci/staging")
+RELEASES = LIVE / ".ci-releases"
+SEED = LIVE / "portfolio-frontend/v9/seed"
+API = LIVE / "api"
+SERVER = "https://sobirjonswe.com"
+NGINX_SITE = Path("/etc/nginx/sites-enabled/sobirjonswe-com")
+FRONT_ROOT = re.compile(r"(?m)^\s*root\s+(/var/www/sobirjon-portfolio/com-web-[\w-]+);")
+
+
+def exchange(left, right):
+    """Atomically exchange a live directory or symlink with a new symlink."""
+    rename = ctypes.CDLL(None, use_errno=True).renameat2
+    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    if rename(-100, os.fsencode(left), -100, os.fsencode(right), 2):
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+
+def read_request():
+    serialized = sys.stdin.buffer.read(24001)
+    if len(serialized) > 24000:
+        raise ValueError("Activation request is too large")
+    request = json.loads(serialized)
+    if not isinstance(request, dict) or request.keys() != {"component", "commit", "checksum", "token"}:
+        raise ValueError("Invalid activation request")
+    if not all(isinstance(value, str) for value in request.values()):
+        raise ValueError("Invalid activation fields")
+    sequence = verify_release_identity(
+        request["token"], request["component"], request["commit"], request["checksum"]
+    )
+    return request["component"], request["commit"], request["checksum"], sequence
+
+
+def unpack(component, checksum, destination):
+    archive = destination / "release.tar.gz"
+    source = STAGING / f"{component}-latest.tar.gz"
+    with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW), "rb") as source_file:
+        info = os.fstat(source_file.fileno())
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 96 * 1024 * 1024:
+            raise ValueError("Invalid staging package")
+        with archive.open("wb") as copied_file:
+            shutil.copyfileobj(source_file, copied_file)
+    with archive.open("rb") as package:
+        if hashlib.file_digest(package, "sha256").hexdigest() != checksum:
+            raise ValueError("Staging package no longer matches the signed checksum")
+    with tarfile.open(archive, "r:gz") as package:
+        members = package.getmembers()
+        if len(members) > 30000 or sum(member.size for member in members) > 256 * 1024 * 1024:
+            raise ValueError("Release package exceeds extraction limits")
+        if any(not (member.isdir() or member.isfile()) for member in members):
+            raise ValueError("Release contains links or special files")
+        package.extractall(destination, filter="data")
+    archive.unlink()
+
+
+def pointer(live_path, new_target, exchange_path):
+    if not live_path.is_dir() or not new_target.is_dir():
+        raise ValueError("Release directory layout differs from the expected layout")
+    exchange_path.symlink_to(new_target, target_is_directory=True)
+    return live_path, exchange_path
+
+
+def frontend_switch(release, commit):
+    front_roots = set(FRONT_ROOT.findall(NGINX_SITE.read_text()))
+    if len(front_roots) != 1:
+        raise ValueError("Cannot identify the live frontend root")
+    web = Path(front_roots.pop())
+    site = release / "site"
+    seed = release / "seed"
+    for path in (site / "index.html", site / "admin/index.html", seed / "defaults.json"):
+        if not path.is_file():
+            raise ValueError("Incomplete frontend release")
+    (site / "portfolio-release.json").write_text(json.dumps({"commit": commit}) + "\n")
+    return [pointer(SEED, seed, release / "previous-seed"),
+            pointer(web, site, release / "previous-site")]
+
+
+def migration_set(path):
+    return {file.name: hashlib.sha256(file.read_bytes()).hexdigest() for file in path.glob("*.php")}
+
+
+def backend_switch(release):
+    candidate = release / "api"
+    previous = release / "previous-api"
+    current = API.resolve(strict=True)
+    if not (candidate / "public/index.php").is_file() or not (candidate / "vendor/autoload.php").is_file():
+        raise ValueError("Incomplete Laravel release")
+    if migration_set(current / "database/migrations") != migration_set(candidate / "database/migrations"):
+        raise ValueError("Database migrations changed. Apply a reviewed schema release separately.")
+    for entry in (".env", "storage"):
+        state = current / entry
+        if state.is_symlink() or API.is_symlink():
+            target = state.resolve(strict=True)
+        else:
+            if not state.exists():
+                raise ValueError(f"Production {entry} is missing")
+            target = previous / entry
+        (candidate / entry).symlink_to(target, target_is_directory=entry == "storage")
+    public_storage = current / "public/storage"
+    if public_storage.is_symlink():
+        (candidate / "public/storage").symlink_to("../storage/app/public", target_is_directory=True)
+    user = pwd.getpwnam("www-data")
+    cache = candidate / "bootstrap/cache"
+    os.chown(cache, user.pw_uid, user.pw_gid)
+    cache.chmod(0o750)
+    return [pointer(API, candidate, previous)]
+
+
+def reload_php(component):
+    if component == "backend":
+        subprocess.run(["/usr/bin/systemctl", "reload", "php8.4-fpm"], check=True, timeout=15)
+
+
+def read_url(path):
+    with urllib.request.urlopen(SERVER + path, timeout=8) as response:
+        return response.read(4 * 1024 * 1024)
+
+
+def verify_live(component, commit):
+    for attempt in range(3):
+        try:
+            if component == "frontend":
+                marker = json.loads(read_url(f"/portfolio-release.json?commit={commit}"))
+                if marker.get("commit") != commit:
+                    raise RuntimeError("The website did not return the new commit marker")
+                for page in ("/", "/en/for-clients/", "/ru/for-hr/", "/admin/"):
+                    if b"<!doctype html" not in read_url(page).lower():
+                        raise RuntimeError(f"Invalid HTML at {page}")
+            json.loads(read_url("/api/v1/projects"))
+            payload = json.loads(read_url("/api/v1/portfolio/content/uz"))
+            if not all(key in payload["roads"] for key in ("planner", "cycle")):
+                raise RuntimeError("The live journey API is incomplete")
+            return
+        except (OSError, ValueError, KeyError, RuntimeError):
+            if attempt == 2:
+                raise
+            time.sleep(2)
+
+
+def activate(component, commit, checksum, sequence):
+    os.umask(0o022)
+    RELEASES.mkdir(mode=0o755, exist_ok=True)
+    with (RELEASES / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        ledger = RELEASES / f"{component}-active.json"
+        if ledger.exists():
+            previous = json.loads(ledger.read_text())
+            if sequence < previous["sequence"] or (
+                sequence == previous["sequence"] and commit != previous["commit"]
+            ):
+                raise ValueError("A newer release is already active")
+        release = Path(tempfile.mkdtemp(prefix=f"{component}-{commit[:12]}-", dir=RELEASES))
+        release.chmod(0o755)
+        switched = []
+        try:
+            unpack(component, checksum, release)
+            changes = frontend_switch(release, commit) if component == "frontend" else backend_switch(release)
+            if component == "backend":
+                (release / "portfolio-frontend").symlink_to(LIVE / "portfolio-frontend")
+            for live_path, exchange_path in changes:
+                exchange(live_path, exchange_path)
+                switched.append((live_path, exchange_path))
+            reload_php(component)
+            verify_live(component, commit)
+            next_ledger = release / "active.json"
+            next_ledger.write_text(json.dumps({"commit": commit, "sequence": sequence}) + "\n")
+            os.replace(next_ledger, ledger)
+        except BaseException:
+            for live_path, exchange_path in reversed(switched):
+                exchange(live_path, exchange_path)
+            if switched:
+                reload_php(component)
+            raise
+    print(f"activated {component} {commit} {checksum}")
+
+
+def main():
+    if os.geteuid():
+        raise SystemExit("Release activation must be delegated by the VPS")
+    try:
+        activate(*read_request())
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f"Activation failed: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

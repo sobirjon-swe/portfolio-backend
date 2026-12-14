@@ -88,6 +88,8 @@ def publish_staging(kind, commit, digest):
 
 def main():
     command = os.environ.get("SSH_ORIGINAL_COMMAND", "")
+    if command == "activate":
+        os.execv("/usr/bin/sudo", ["sudo", "-n", "/usr/local/libexec/portfolio-activate"])
     if command == "ci-probe":
         (STAGING / "github-ssh-ok").touch(exist_ok=True)
         print("portfolio-ci-ok")
