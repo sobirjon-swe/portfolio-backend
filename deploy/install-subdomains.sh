@@ -157,14 +157,10 @@ fi
 
 check() {
   local host=$1 route=$2
-  curl -fsSL --max-time 15 --resolve "$host:443:127.0.0.1" "https://$host$route" >/dev/null
+  curl -fsSL --max-time 10 --retry 4 --retry-delay 2 --retry-all-errors \
+    --resolve "$host:443:45.80.148.97" "https://$host$route" >/dev/null
   printf 'OK https://%s%s\n' "$host" "$route"
 }
-check "${hosts[0]}" '/?lang=en'
-check "${hosts[0]}" '/en/for-clients'
-check "${hosts[1]}" '/ru/for-hr'
-check "${hosts[2]}" '/admin'
-check "${hosts[2]}" '/api/v1/portfolio/admin?action=session'
 
 cat >"$work/reload" <<'SHELL'
 #!/bin/sh
@@ -173,4 +169,10 @@ if [ "${RENEWED_LINEAGE:-}" = /etc/letsencrypt/live/portfolio-subdomains ]; then
 fi
 SHELL
 install -D -m 0755 "$work/reload" /etc/letsencrypt/renewal-hooks/deploy/portfolio-subdomains-reload
+
+check "${hosts[0]}" '/?lang=en'
+check "${hosts[0]}" '/en/for-clients'
+check "${hosts[1]}" '/ru/for-hr'
+check "${hosts[2]}" '/admin'
+check "${hosts[2]}" '/api/v1/portfolio/admin?action=session'
 echo 'SUBDOMAINS_READY'
