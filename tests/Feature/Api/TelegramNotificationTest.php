@@ -8,7 +8,9 @@ use App\Models\Post;
 use App\Services\TelegramNotifier;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Tests\TestCase;
 
 class TelegramNotificationTest extends TestCase
@@ -74,21 +76,48 @@ class TelegramNotificationTest extends TestCase
     public function test_a_failing_telegram_does_not_fail_the_submission(): void
     {
         $this->configureTelegram();
-        Http::fake(['api.telegram.org/*' => Http::response(['description' => 'chat not found'], 400)]);
+        Http::fake(['api.telegram.org/*' => Http::response(['description' => 'Anvar Karimov'], 400)]);
+        Log::shouldReceive('warning')
+            ->once()
+            ->with('Telegram notification rejected', ['status' => 400]);
 
         $this->postJson('/api/v1/messages', $this->messagePayload())->assertCreated();
 
-        $this->assertDatabaseHas('messages', ['email' => 'anvar@company.uz']);
+        $this->assertDatabaseHas('messages', ['email' => 'anvar@company.uz', 'telegram_delivery' => 'failed']);
     }
 
     public function test_an_unreachable_telegram_does_not_fail_the_submission(): void
     {
         $this->configureTelegram();
-        Http::fake(fn () => throw new \RuntimeException('connection timed out'));
+        Http::fake(fn () => throw new \RuntimeException(
+            'connection timed out at https://api.telegram.org/bottest-token/sendMessage for Anvar Karimov'
+        ));
+        Log::shouldReceive('warning')
+            ->once()
+            ->with('Telegram notification failed', ['exception_type' => \RuntimeException::class]);
 
         $this->postJson('/api/v1/messages', $this->messagePayload())->assertCreated();
 
-        $this->assertDatabaseHas('messages', ['email' => 'anvar@company.uz']);
+        $this->assertDatabaseHas('messages', ['email' => 'anvar@company.uz', 'telegram_delivery' => 'failed']);
+    }
+
+    public function test_a_delivery_status_write_failure_preserves_the_accepted_submission(): void
+    {
+        $this->configureTelegram();
+        Http::fake(['api.telegram.org/*' => Http::response(['ok' => true])]);
+        DB::unprepared(<<<'SQL'
+            CREATE TRIGGER reject_delivery_updates BEFORE UPDATE OF telegram_delivery ON messages
+            BEGIN SELECT RAISE(ABORT, 'status write failed'); END
+            SQL);
+
+        $payload = $this->messagePayload(['idempotency_key' => '12345678-1234-4abc-abcd-123456789012']);
+
+        $this->postJson('/api/v1/messages', $payload)->assertCreated();
+        $this->postJson('/api/v1/messages', $payload)->assertCreated();
+
+        Http::assertSentCount(1);
+        $this->assertDatabaseCount('messages', 1);
+        $this->assertDatabaseHas('messages', ['email' => 'anvar@company.uz', 'telegram_delivery' => 'pending']);
     }
 
     /**

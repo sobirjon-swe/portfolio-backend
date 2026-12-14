@@ -26,6 +26,15 @@ PHP = "/usr/bin/php8.4"
 
 ROUTER = """<?php
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
+if ($path === '/_portfolio' || str_starts_with($path, '/_portfolio/')) {
+    http_response_code(404);
+    return;
+}
+if (preg_match('~^/(?:(?:en|ru)/)?(?:projects|blog|news)(?:/|$)~', $path)
+    || $path === '/sitemap.xml') {
+    require __DIR__ . '/api/portfolio/bridge.php';
+    return;
+}
 if (str_starts_with($path, '/api/') || $path === '/up') {
     require __DIR__ . '/api/public/index.php';
     return;
@@ -87,33 +96,49 @@ def prepare(root, user):
     return api
 
 
-def get(base, path):
+def get(base, path, expected=200):
     req = urllib.request.Request(base + path, headers={"Accept": "application/json, text/html"})
     try:
         with urllib.request.urlopen(req, timeout=8) as response:
+            if response.status != expected or response.geturl() != base + path:
+                raise RuntimeError(f"Unexpected HTTP response at {path}")
             return response.read()
     except urllib.error.HTTPError as error:
+        if error.code == expected and error.geturl() == base + path:
+            return error.read()
         raise RuntimeError(f"HTTP {error.code} at {path}") from None
 
 
-def verify(base):
+def verify(base, commit):
+    marker = json.loads(get(base, f"/api/v1/portfolio/release?commit={commit}"))
+    if marker.get("commit") != commit:
+        raise RuntimeError("Incorrect backend release marker")
     for page in ("/", "/for-clients/", "/en/for-clients/", "/ru/for-hr/", "/en/resume/", "/admin/"):
         if b"<!doctype html" not in get(base, page).lower():
             raise RuntimeError(f"Missing HTML at {page}")
-    for lang in ("uz", "en", "ru"):
+    sitemap = get(base, "/sitemap.xml").decode()
+    for lang, prefix in (("uz", ""), ("en", "/en"), ("ru", "/ru")):
         content = json.loads(get(base, f"/api/v1/portfolio/content/{lang}"))
         if not all(key in content["roads"] for key in ("planner", "cycle")):
             raise RuntimeError(f"Incomplete journey content for {lang}")
+        for row in content["collections"]["projects"]:
+            route = f"{prefix}/projects/{row['id']}"
+            if row["published"] is not True or f"<loc>https://sobirjonswe.com{route}</loc>" not in sitemap:
+                raise RuntimeError(f"Project publication mismatch for {lang}")
+            if b"data-server-publication" not in get(base, route):
+                raise RuntimeError(f"Missing server-rendered project at {route}")
+        get(base, f"{prefix}/projects/staging-smoke-unknown", 404)
+        get(base, f"{prefix}/staging-smoke-unknown", 404)
+    get(base, "/_portfolio/en/case.html", 404)
     for name in ("Sobirjon-Qurbonov-CV-uz.pdf", "Sobirjon-Qurbonov-CV.pdf",
                  "Sobirjon-Qurbonov-CV-ru.pdf"):
         if not get(base, f"/api/v1/portfolio/cv/{name}").startswith(b"%PDF"):
             raise RuntimeError(f"Invalid CV: {name}")
-    json.loads(get(base, "/api/v1/projects"))
     session = json.loads(get(base, "/api/v1/portfolio/admin?action=session"))
     if session.get("mode") != "laravel" or session.get("auth") or session.get("setup"):
         raise RuntimeError("Admin session did not use the expected Laravel owner")
-    for check in ("6 HTML routes", "3 language APIs", "3 CV PDFs",
-                  "legacy projects API", "unauthenticated Laravel admin session"):
+    for check in (f"backend {commit}", "6 HTML routes", "3 language APIs", "3 CV PDFs",
+                  "dynamic projects, sitemap and 404s", "unauthenticated Laravel admin session"):
         print(f"OK {check}", flush=True)
 
 
@@ -129,7 +154,14 @@ def serve(root, api, database, user):
         "DB_URL": "", "MAIL_MAILER": "array", "QUEUE_CONNECTION": "sync",
         "CACHE_STORE": "array", "SESSION_DRIVER": "array",
         "PORTFOLIO_DATA": str(api / "storage/portfolio"),
+        "PORTFOLIO_FRONTEND_ROOT": str(root / "site"),
     }
+    commit = json.loads((api / "portfolio/release.json").read_text())["commit"]
+    subprocess.run(
+        [PHP, "artisan", "migrate", "--force", "--no-interaction"], cwd=api, env=env,
+        user=user.pw_uid, group=user.pw_gid, extra_groups=[], check=True, timeout=30,
+    )
+    print("OK candidate migrations on isolated SQLite copy", flush=True)
     with (root / "server.log").open("wb") as log:
         server = subprocess.Popen(
             [PHP, "-S", f"127.0.0.1:{port}", "-t", str(root / "site"), str(root / "router.php")],
@@ -147,7 +179,7 @@ def serve(root, api, database, user):
                     if attempt == 29:
                         raise
                     time.sleep(0.1)
-            verify(base)
+            verify(base, commit)
         finally:
             if server.poll() is None:
                 os.killpg(server.pid, signal.SIGTERM)

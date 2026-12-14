@@ -32,6 +32,14 @@ foreach (['lang' => LANGUAGES, 'intent' => INTENTS, 'website' => ['']] as $key =
         $problem[] = $key;
     }
 }
+if (array_key_exists('idempotency_key', $input)) {
+    $key = $input['idempotency_key'];
+    if (!is_string($key) || !preg_match('/\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/i', $key)) {
+        $problem[] = 'idempotency_key';
+    } else {
+        $data['idempotency_key'] = strtolower($key);
+    }
+}
 if ($problem) {
     reject(422, 'invalid', array_values(array_unique($problem)));
 }

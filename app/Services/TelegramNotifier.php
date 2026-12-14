@@ -9,18 +9,8 @@ use Illuminate\Support\Facades\Log;
 use Throwable;
 
 /**
- * Pushes "something happened" alerts to a private Telegram chat.
- *
- * The contact page has always promised that every enquiry reaches me on
- * Telegram straight away; until now nothing actually sent it, so a message
- * sat unread in the admin panel until someone thought to look.
- *
- * Delivery is best-effort and deliberately synchronous: there is no queue
- * worker on the server, so a queued job would never run. A five-second
- * timeout and a swallowed failure keep a Telegram outage from turning a
- * visitor's successful submission into an error page — the record is already
- * saved by the time this is called, and a missed alert is recoverable, a lost
- * enquiry is not.
+ * Delivers best-effort alerts to the owner's Telegram chat using a bounded
+ * synchronous request. Callers save their records before notifying.
  */
 class TelegramNotifier
 {
@@ -80,11 +70,9 @@ class TelegramNotifier
                     'disable_web_page_preview' => true,
                 ]);
 
-            if ($response->failed()) {
-                // The token is in the URL, never in the log line.
+            if (! $response->successful() || $response->json('ok') !== true) {
                 Log::warning('Telegram notification rejected', [
                     'status' => $response->status(),
-                    'description' => $response->json('description'),
                 ]);
 
                 return false;
@@ -92,7 +80,7 @@ class TelegramNotifier
 
             return true;
         } catch (Throwable $e) {
-            Log::warning('Telegram notification failed', ['error' => $e->getMessage()]);
+            Log::warning('Telegram notification failed', ['exception_type' => $e::class]);
 
             return false;
         }

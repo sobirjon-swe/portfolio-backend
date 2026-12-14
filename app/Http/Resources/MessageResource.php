@@ -27,6 +27,7 @@ class MessageResource extends JsonResource
             'budget' => $this->budget,
             'body' => $this->body,
             'is_read' => $this->is_read,
+            'telegram_delivery' => $this->telegram_delivery,
             'created_at' => $this->created_at?->toIso8601String(),
         ];
     }

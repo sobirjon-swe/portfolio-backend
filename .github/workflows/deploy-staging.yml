@@ -35,10 +35,12 @@ jobs:
           cp .env.example .env
           php artisan key:generate --force
           php artisan test
+          node tests/Integration/portfolio-submit.mjs
           composer install --no-dev --prefer-dist --no-interaction --no-scripts --optimize-autoloader
           mkdir package
           git archive --prefix=api/ HEAD -- app artisan bootstrap composer.json composer.lock \
             config database portfolio public resources routes | tar -x -C package
+          printf '{"commit":"%s"}\n' "$GITHUB_SHA" > package/api/portfolio/release.json
           cp -R vendor package/api/vendor
           tar -C package -czf release.tar.gz api
       - name: Store the tested release archive

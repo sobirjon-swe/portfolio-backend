@@ -141,6 +141,7 @@ function adminRemoteInbox(array $config): array
                 'name' => adminField($item['name'] ?? ''), 'contact' => $contact, 'message' => $body,
                 'budget' => adminField($item['budget'] ?? ''), 'deadline' => $deadline, 'document' => $document,
                 'lang' => $lang, 'status' => !empty($item['is_read']) ? 'read' : 'new',
+                'telegramDelivery' => $item['telegram_delivery'] ?? null,
             ];
         }
         // Laravel's paginator supplies the page count. Never follow arbitrary next URLs.

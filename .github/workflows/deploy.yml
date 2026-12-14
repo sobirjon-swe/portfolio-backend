@@ -35,10 +35,12 @@ jobs:
           php artisan key:generate --force
           php artisan test
           node tests/Integration/admin-account.mjs
+          node tests/Integration/portfolio-submit.mjs
           composer install --no-dev --prefer-dist --no-interaction --no-scripts --optimize-autoloader
           mkdir package
           git archive --prefix=api/ HEAD -- app artisan bootstrap composer.json composer.lock \
             config database portfolio public resources routes | tar -x -C package
+          printf '{"commit":"%s"}\n' "$GITHUB_SHA" > package/api/portfolio/release.json
           cp -R vendor package/api/vendor
           tar -C package -czf release.tar.gz api
       - name: Store the tested release archive
@@ -58,6 +60,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      - name: Check out the HTTP smoke test
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - name: Download the tested release archive
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
@@ -103,3 +109,5 @@ jobs:
             -i "$credentials/key" portfolio-ci@45.80.148.97 activate)"
           test "$result" = "activated backend $GITHUB_SHA $checksum"
           printf '%s\n' "$result"
+      - name: Verify the new backend over public HTTPS
+        run: python3 deploy/portfolio-activate --verify-live "$GITHUB_SHA"

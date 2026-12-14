@@ -16,12 +16,16 @@ function messageFields(array $input): array
     if ($input['document'] !== '') {
         $body[] = 'Hujjat: ' . $input['document'];
     }
-    return [
+    $fields = [
         'name' => $input['name'],
         $telegram ? 'telegram' : 'email' => $input['contact'],
         'budget' => $input['budget'] === '' ? null : $input['budget'],
         'body' => implode("\n\n", $body),
     ];
+    if (isset($input['idempotency_key'])) {
+        $fields['idempotency_key'] = $input['idempotency_key'];
+    }
+    return $fields;
 }
 
 function forwardToLaravel(array $input): void
@@ -29,6 +33,9 @@ function forwardToLaravel(array $input): void
     [$code, $body] = portfolioCall('/messages', '', messageFields($input), $input['lang']);
     if ($code === 429) {
         reject(429, 'rate_limit');
+    }
+    if ($code === 409) {
+        reject(409, 'idempotency_conflict');
     }
     if ($code !== 201 || !is_string($body['message'] ?? null)) {
         reject(502, 'delivery');

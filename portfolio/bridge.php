@@ -21,6 +21,10 @@ try {
 
     // No caller-supplied paths or extensions are included as PHP files.
     $path = explode('?', $_SERVER['REQUEST_URI'], 2)[0];
+    if (isset($_SERVER['PORTFOLIO_ROUTE']) || (preview() && !str_starts_with($path, PORTFOLIO_API))) {
+        require_once __DIR__ . '/lib/public-pages.php';
+        servePortfolioPage($_SERVER['PORTFOLIO_ROUTE'] ?? rawurldecode($path));
+    }
     $route = substr($path, strlen(PORTFOLIO_API));
     switch ($route) {
         case '/admin':
@@ -37,25 +41,20 @@ try {
         header('Allow: GET, HEAD');
         reject(405, 'invalid');
     }
-    if (preg_match('~^/content/(uz|en|ru)$~D', $route, $matches)) {
-        require_once __DIR__ . '/lib/admin-content.php';
-        $lang = $matches[1];
-        $file = portfolioData() . '/admin/content.json';
-        $defaults = cmsRead(portfolioSeed() . '/defaults.json');
-        $content = is_file($file) ? journeyDefaults(cmsRead($file), $defaults) : $defaults;
-        $published = [];
-        foreach (['projects', 'experiences', 'skills', 'posts'] as $key) {
-            $published[$key] = array_values(array_filter(
-                $content['collections'][$key],
-                static fn(array $row): bool => $row['published'] === true
-            ));
+    if ($route === '/release') {
+        $metadata = __DIR__ . '/release.json';
+        if (!is_file($metadata)) {
+            reject(404, 'not_found');
         }
-        reply(200, [
-            'profile' => $content['profile'],
-            'copy' => $content['copy'][$lang],
-            'roads' => $content['roads'][$lang],
-            'collections' => $published,
-        ]);
+        $release = json_decode(file_get_contents($metadata), true, 512, JSON_THROW_ON_ERROR);
+        if (!preg_match('/^[a-f0-9]{40}$/D', $release['commit'] ?? '')) {
+            reject(503, 'unavailable');
+        }
+        reply(200, ['commit' => $release['commit']]);
+    }
+    if (preg_match('~^/content/(uz|en|ru)$~D', $route, $matches)) {
+        require_once __DIR__ . '/lib/public-content.php';
+        reply(200, publishedPortfolioContent($matches[1]));
     }
     if (str_starts_with($route, '/media/')) {
         require_once __DIR__ . '/lib/admin-images.php';

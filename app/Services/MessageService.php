@@ -8,6 +8,9 @@ use App\Models\Message;
 use App\Repositories\Contracts\MessageRepositoryInterface;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\Log;
+use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
 class MessageService
 {
@@ -44,19 +47,51 @@ class MessageService
         // Telegram-only inquiries have no email. Keep the existing non-null
         // string column and leave that channel out of the notification.
         $data['email'] ??= '';
-        $message = $this->repository->create($data);
+        $data += ['telegram' => null, 'phone' => null, 'budget' => null];
+        $payload = $data;
+        unset($payload['idempotency_key']);
+        if (isset($data['idempotency_key'])) {
+            $data['idempotency_key'] = strtolower($data['idempotency_key']);
+        }
 
-        // After the save, never before: the visitor's submission must succeed
-        // whether or not the alert gets through.
-        // Empty values are dropped by the notifier, so the channel the visitor
-        // did not fill in simply does not appear in the alert.
-        $this->telegram->notify('📬 Yangi xabar', [
+        $configured = $this->telegram->isConfigured();
+        $message = $this->repository->create($data + [
+            'telegram_delivery' => $configured ? 'pending' : 'not_configured',
+        ]);
+
+        if (! $message->wasRecentlyCreated) {
+            if ($message->only(array_keys($payload)) !== $payload) {
+                throw new ConflictHttpException('This idempotency key is already used for another message.');
+            }
+
+            return $message;
+        }
+
+        if (! $configured) {
+            return $message;
+        }
+
+        // Contact metadata and labels fit within 850 Unicode characters. Limit the
+        // preview so the whole alert stays below Telegram's 4096 UTF-16 units.
+        $preview = mb_strlen($message->body, 'UTF-8') > 1000
+            ? rtrim(mb_substr($message->body, 0, 1000, 'UTF-8')).'…'
+            : $message->body;
+        $sent = $this->telegram->notify('📬 Yangi xabar #'.$message->id, [
             'Ism' => $message->name,
             'Email' => $message->email,
             'Telegram' => (string) ($message->telegram ?? ''),
             'Telefon' => (string) ($message->phone ?? ''),
             'Budjet' => (string) ($message->budget ?? ''),
-        ], $message->body);
+        ], $preview);
+
+        try {
+            $message->update(['telegram_delivery' => $sent ? 'sent' : 'failed']);
+        } catch (QueryException $exception) {
+            Log::warning('Unable to record Telegram delivery', [
+                'message_id' => $message->id,
+                'exception_type' => $exception::class,
+            ]);
+        }
 
         return $message;
     }

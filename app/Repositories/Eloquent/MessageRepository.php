@@ -22,6 +22,11 @@ class MessageRepository implements MessageRepositoryInterface
 
     public function create(array $data): Message
     {
+        if (isset($data['idempotency_key'])) {
+            // firstOrCreate resolves a concurrent insert using the unique index.
+            return Message::query()->firstOrCreate(['idempotency_key' => $data['idempotency_key']], $data);
+        }
+
         return Message::query()->create($data);
     }
 

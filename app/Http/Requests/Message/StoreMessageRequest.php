@@ -82,6 +82,7 @@ class StoreMessageRequest extends FormRequest
 
             'budget' => ['nullable', 'string', 'max:255'],
             'body' => ['required', 'string', 'max:5000'],
+            'idempotency_key' => ['sometimes', 'required', 'string', 'uuid:4'],
             // Honeypot: real users leave this empty; bots fill it.
             'website' => ['prohibited'],
         ];

@@ -44,6 +44,8 @@ function validateCollections(array $data): bool
         return false;
     }
     $projectIds = [];
+    $legacyPaths = [];
+    $postPaths = [];
     foreach ($shared as $name => $fields) {
         $list = $data[$name] ?? null;
         $maxRows = $name === 'skills' ? 400 : 100;
@@ -79,6 +81,15 @@ function validateCollections(array $data): bool
                     }
                 }
                 unset($item['images']);
+            }
+            if ($name === 'posts' && array_key_exists('legacyPath', $item)) {
+                $path = $item['legacyPath'];
+                if (!is_string($path) || !preg_match('~^/(?:blog|news)/[A-Za-z0-9_-]{1,255}$~D', $path)
+                        || isset($legacyPaths[$path])) {
+                    return false;
+                }
+                $legacyPaths[$path] = $item['id'] ?? null;
+                unset($item['legacyPath']);
             }
             if ($translations[$name]) {
                 foreach (['uz', 'en', 'ru'] as $lang) {
@@ -117,6 +128,7 @@ function validateCollections(array $data): bool
                 if (!in_array($item['kind'], ['blog', 'news'], true)) {
                     return false;
                 }
+                $postPaths['/' . $item['kind'] . '/' . $item['id']] = $item['id'];
                 if ($item['date'] !== '' && (!preg_match('/^(\d{4})-(\d{2})-(\d{2})$/D', $item['date'], $parts)
                         || !checkdate((int)$parts[2], (int)$parts[3], (int)$parts[1]))) {
                     return false;
@@ -125,6 +137,11 @@ function validateCollections(array $data): bool
                     return false;
                 }
             }
+        }
+    }
+    foreach (array_intersect_key($postPaths, $legacyPaths) as $path => $id) {
+        if ($id !== $legacyPaths[$path]) {
+            return false;
         }
     }
     return true;
